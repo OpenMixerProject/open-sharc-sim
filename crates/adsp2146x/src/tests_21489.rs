@@ -132,8 +132,8 @@ fn spi_slave_boot_presets_and_transfer_use_21489_ivt() {
     assert_eq!(t.rd(0x1080), IVT_NW_21489 & 0x7FFFF);
     assert_eq!(t.rd(0x1082), 0x180);
     t.p.spi_set_ds(0, false, &mut t.c);
-    for i in 0..384u32 {
-        t.p.spi_slave_xfer(0, ((i as u16).reverse_bits() as u32, 16), &mut t.c);
+    for i in 0..384u16 {
+        t.p.spi_slave_xfer(0, (u32::from(i.reverse_bits()), 16), &mut t.c);
         t.p.spi_slave_xfer(0, (0, 16), &mut t.c);
     }
     for i in 0..384 {

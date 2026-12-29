@@ -36,7 +36,7 @@ impl Adsp2146x {
             self.sdram.reg[id] = self.r.add(
                 (addr, name),
                 (rst, mask, 0, flags),
-                (Blk::Sdram, id as u16, 0),
+                (Blk::Sdram, u16::try_from(id).unwrap(), 0),
             );
         }
     }
@@ -94,7 +94,7 @@ impl Adsp2146x {
             let tras = ((ctl >> 4) & 15).max(1) as u64;
             let trp = sdram_trp(ctl);
             let clocks = trp + 8 * (tras + trp) + 2;
-            let dt = (clocks as u128 * PS_PER_S as u128 / self.ep_clk_hz().max(1) as u128) as Ps;
+            let dt = clocks * PS_PER_S / self.ep_clk_hz().max(1);
             let at = self.now + dt.max(1);
             self.sdram.done_at = Some(at);
             self.sched.at(at, Ev::SdramInit);
@@ -135,7 +135,7 @@ impl Adsp2146x {
     pub(crate) fn sdram_word_ps(&self) -> Ps {
         let c = self.sd(CTL);
         let clocks = sdram_trp(c) + (((c >> 24) & 7).max(1) + (c & 3) + 2) as u64;
-        (clocks as u128 * PS_PER_S as u128 / self.ep_clk_hz().max(1) as u128) as Ps
+        clocks * PS_PER_S / self.ep_clk_hz().max(1)
     }
 }
 
