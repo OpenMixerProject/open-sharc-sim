@@ -165,8 +165,9 @@ pub struct Config {
     /// 100 link port 0).
     pub boot_cfg: u8,
     /// Normal-word address of the vector table in internal RAM, where the boot DMA puts the
-    /// kernel: [`IVT_NW_2146X`] or [`IVT_NW_2137X`]. Used at reset only, so not saved.
-    #[cfg_attr(feature = "snapshot", serde(skip, default = "ivt_nw_2146x"))]
+    /// kernel: [`IVT_NW_2146X`] or [`IVT_NW_2137X`]. Selects the peripheral variant at
+    /// construction; [`Adsp2146x::set_config`] preserves this value.
+    #[cfg_attr(feature = "snapshot", serde(default = "ivt_nw_2146x"))]
     pub ivt_nw: u32,
 }
 
@@ -466,6 +467,14 @@ impl Adsp2146x {
     /// reset value; registers of other variants are remembered for precise reporting.
     fn appb_fill(&mut self) {
         for &(name, addr, rst, other, _undef) in appb::APPB {
+            if self.is_2137x()
+                && (name == "PMCTL1"
+                    || name.starts_with("DDR2")
+                    || name.starts_with("DLL")
+                    || self.r.lookup(addr).is_some())
+            {
+                continue;
+            }
             if !other.is_empty() {
                 self.foreign.insert(addr, (name, other));
             } else if self.r.lookup(addr).is_none() {
@@ -490,8 +499,12 @@ impl Adsp2146x {
     }
     // TRLC-LINKS: REQ-SIM-008
     /// Change strapping/CLKIN; takes effect at the next power-on reset.
+    /// The vector-table address/device variant is fixed at construction and is not changed.
     pub fn set_config(&mut self, cfg: Config) {
-        self.cfg = cfg;
+        self.cfg = Config {
+            ivt_nw: self.cfg.ivt_nw,
+            ..cfg
+        };
     }
     // TRLC-LINKS: REQ-SIM-015
     pub fn boot_cfg(&self) -> u8 {

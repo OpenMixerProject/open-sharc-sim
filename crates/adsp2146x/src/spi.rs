@@ -270,6 +270,18 @@ impl Adsp2146x {
         for (k, &(off, rst, wm, fl)) in SPI_REGS.iter().enumerate() {
             // SPIFLG resets differently on SPIB
             let rst = if k == FLG && u == 1 { 0x0F00 } else { rst };
+            let wm = if self.cfg.ivt_nw == crate::IVT_NW_2137X {
+                match k {
+                    // 2137x HWR A-150..153: no AUTOSDS, WTWDEN or
+                    // INTETC (SPIDMAC bit 3 is reserved).
+                    CTL => wm & !(AUTOSDS | WTWDEN),
+                    DMAC => wm & !D_INTETC,
+                    BAUD => 0xFFFE,
+                    _ => wm,
+                }
+            } else {
+                wm
+            };
             reg[k] = self.r.add(
                 (b + off, spi_reg_name(k, u)),
                 (rst, wm, 0, fl),
