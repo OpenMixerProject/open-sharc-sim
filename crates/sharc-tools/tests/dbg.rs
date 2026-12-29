@@ -44,7 +44,7 @@ fn line(text: &str) -> usize {
 
 /// `PROG` built for `cpu` with `-fdouble=40`, as an ELF file (built once for all tests).
 fn elf(cpu: Cpu) -> &'static str {
-    static BUILT: [OnceLock<String>; 2] = [const { OnceLock::new() }; 2];
+    static BUILT: [OnceLock<String>; Cpu::ALL.len()] = [const { OnceLock::new() }; Cpu::ALL.len()];
     let k = Cpu::ALL
         .iter()
         .position(|&c| c == cpu)

@@ -4,6 +4,8 @@
 
 use sharc_isa::target::Cpu;
 
+pub mod adsp21371;
+
 // TRLC-LINKS: REQ-SIM-090
 /// The processor of a `-mcpu=NAME` option (the toolchain's names: the family or a part number of
 /// it); `None` for another option, an error for an unknown processor.
