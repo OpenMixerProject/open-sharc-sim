@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! sharc-dis [-mcpu=CPU] [-f hex|be48|le32p|le16] [-v] [-a ADDR] [-s SKIP] [-n COUNT] [-r] [FILE]
-//!   -mcpu=CPU adsp-2146x (default) or adsp-2156x: the instruction set
+//!   -mcpu=CPU adsp-2146x (default), adsp-2137x or adsp-2156x: the instruction set
 //!   -f hex    text: 48-bit hex words (ISA) or 16-bit hex parcels (with -v); "addr:" tokens ignored
 //!   -f be48   binary, 6 bytes per instruction, MSB first
 //!   -f le32p  binary 32-bit LE words in the 3x32 -> 2x48 packing (HWR 24-17)
@@ -24,7 +24,7 @@ use std::io::Read;
 // TRLC-LINKS: REQ-SIM-090
 fn usage() -> ! {
     eprintln!(
-        "usage: sharc-dis [-mcpu=adsp-2146x|adsp-2156x] [-f hex|be48|le32p|le16] [-v] [-a addr] [-s skip] [-n count] [-r] [file]"
+        "usage: sharc-dis [-mcpu=adsp-2146x|adsp-2137x|adsp-2156x] [-f hex|be48|le32p|le16] [-v] [-a addr] [-s skip] [-n count] [-r] [file]"
     );
     std::process::exit(2)
 }

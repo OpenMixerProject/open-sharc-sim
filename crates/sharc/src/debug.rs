@@ -122,11 +122,12 @@ pub struct Setup {
 }
 
 // TRLC-LINKS: REQ-SIM-043
-/// The core clock of the fastest grade of each processor: 450 MHz (ADSP-21469), 1 GHz
-/// (ADSP-21569).
+/// The core clock of the fastest grade of each processor: 450 MHz (ADSP-21469), 266 MHz
+/// (ADSP-21371), 1 GHz (ADSP-21569).
 pub fn default_cclk(cpu: Cpu) -> u64 {
     match cpu {
         Cpu::Adsp2146x => 450_000_000,
+        Cpu::Adsp2137x => 266_000_000,
         Cpu::Adsp2156x => 1_000_000_000,
     }
 }
@@ -521,7 +522,7 @@ impl Debugger {
         ]
         .iter()
         // (the SHARC+ core has no LIRPTL, PRM 4-73)
-        .filter(|&&u| u != Ureg::LIRPTL || self.sim.cpu() == Cpu::Adsp2146x)
+        .filter(|&&u| u != Ureg::LIRPTL || self.sim.cpu() != Cpu::Adsp2156x)
         .map(|&u| w32_view(u.to_string(), self.sim.reg(u)))
         .collect();
         st.push(RegView {

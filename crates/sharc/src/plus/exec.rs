@@ -151,7 +151,9 @@ struct PointerConv {
 impl Sharc {
     // TRLC-LINKS: REQ-SIM-008
     /// Select the processor the core models. The ADSP-2146x is the default; a SHARC+ core runs
-    /// in the step tier only (the fast and JIT tiers are built for the 2146x pipeline).
+    /// in the step tier only (the fast and JIT tiers are built for the 2146x pipeline). An
+    /// ADSP-2137x runs on the ADSP-2146x model: same pipeline, its internal memory lies inside
+    /// the ADSP-21469's (data sheets, table 3 each), only the vector table is elsewhere.
     pub fn set_cpu(&mut self, cpu: Cpu) {
         let plus = cpu.core() == target::Core::SharcPlus;
         self.plus = plus.then(|| Box::new(PlusState::new(cpu)));
@@ -160,6 +162,7 @@ impl Sharc {
             self.jit = false;
         }
         self.core.plus_ivt = plus;
+        self.core.sharc_2137x = cpu.core() == target::Core::Sharc2137x;
         self.side.mem.plus_layout = plus;
         if plus && self.side.ext.is_none() {
             self.side.ext = Some(Box::new(sysmem::SysMem::default()));
@@ -171,7 +174,11 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// The processor the core models.
     pub fn cpu(&self) -> Cpu {
-        self.plus.as_ref().map_or(Cpu::Adsp2146x, |p| p.cpu)
+        match &self.plus {
+            Some(p) => p.cpu,
+            None if self.core.sharc_2137x => Cpu::Adsp2137x,
+            None => Cpu::Adsp2146x,
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-002

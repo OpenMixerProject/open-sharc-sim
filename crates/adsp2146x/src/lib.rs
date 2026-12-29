@@ -164,6 +164,20 @@ pub struct Config {
     /// BOOT_CFG2-0 (DS table 8: 000 SPI slave, 001 SPI master, 010 AMI, 011 no boot,
     /// 100 link port 0).
     pub boot_cfg: u8,
+    /// Normal-word address of the vector table in internal RAM, where the boot DMA puts the
+    /// kernel: [`IVT_NW_2146X`] or [`IVT_NW_2137X`]. Used at reset only, so not saved.
+    #[cfg_attr(feature = "snapshot", serde(skip, default = "ivt_nw_2146x"))]
+    pub ivt_nw: u32,
+}
+
+/// Start of block 0 of the ADSP-2146x (HWR 24-25), 0x8C000 as an instruction address.
+pub const IVT_NW_2146X: u32 = 0x9_2000;
+/// Start of block 0 of the ADSP-2137x (ADSP-2137x HWR 17-27), 0x90000 as an instruction address.
+pub const IVT_NW_2137X: u32 = 0x9_8000;
+
+#[cfg(feature = "snapshot")]
+fn ivt_nw_2146x() -> u32 {
+    IVT_NW_2146X
 }
 
 impl Default for Config {
@@ -173,6 +187,7 @@ impl Default for Config {
             clkin_hz: 25_000_000,
             clk_cfg: 0,
             boot_cfg: 0,
+            ivt_nw: IVT_NW_2146X,
         }
     }
 }

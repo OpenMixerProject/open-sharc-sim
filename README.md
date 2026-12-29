@@ -4,11 +4,12 @@ A simulator of the **Analog Devices SHARC** family of digital signal processors 
 in Rust from the public manuals. It runs SHARC programs on an ordinary PC, instruction for
 instruction, and tells you what they computed and how many cycles they took.
 
-Two chips are simulated:
+Three chips are simulated:
 
 | chip | what is simulated |
 |---|---|
 | ADSP-2146x (e.g. ADSP-21469) | the SHARC core and its on-chip peripherals: DMA, SPI, serial ports, the signal routing unit, timers, the external memory port, the FIR/IIR accelerators and more |
+| ADSP-2137x (e.g. ADSP-21371) | the SHARC core alone, on the model of the ADSP-2146x: its internal memory lies inside that of the ADSP-21469; the vector table is at 0x90000 |
 | ADSP-2156x (e.g. ADSP-21569) | the SHARC+ core |
 
 ## Why this exists
@@ -89,8 +90,8 @@ functions (cycles, instructions, stalls):
 ### Which chip
 
 The ELF file says which processor it was linked for, and `sharc-dbg` runs it on that one, in every
-mode (command line, `--profile`, `--dap-stdio`, `--dap-port`). `-mcpu=adsp-2146x` or
-`-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
+mode (command line, `--profile`, `--dap-stdio`, `--dap-port`). `-mcpu=adsp-2146x`,
+`-mcpu=adsp-2137x` or `-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
 the option for SHARC+ code (the default is the ADSP-2146x).
 
 | | ADSP-2146x | ADSP-2156x |
@@ -102,6 +103,9 @@ the option for SHARC+ code (the default is the ADSP-2146x).
 | native 40-bit data (`-fdouble=40`, `<sharc40.h>`) | yes | yes |
 | peripherals | none: `sharc-dbg` runs the core alone | none |
 | speed | fast path and JIT | reference interpreter only, so slower |
+
+The ADSP-2137x is like the ADSP-2146x here, with a core clock of 266 MHz. An access outside its
+smaller internal memory is not reported while it stays inside the memory of the ADSP-21469.
 
 `sharc-dbg` has no external DDR2 for the ADSP-2146x: a program with data or code there does not
 load. The 64-bit floating-point values of the ADSP-2156x are shown as their two 32-bit registers

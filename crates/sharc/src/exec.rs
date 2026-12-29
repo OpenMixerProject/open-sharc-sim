@@ -1033,7 +1033,9 @@ impl Sharc {
     }
     // TRLC-LINKS: REQ-SIM-020
     pub fn restore(&mut self, s: &Snapshot) {
+        let sharc_2137x = self.core.sharc_2137x;
         self.core = s.core.clone();
+        self.core.sharc_2137x = sharc_2137x;
         self.side = s.side.clone();
         // the SHARC+ switches are not saved: keep the target this core models
         let plus = self.plus.is_some();

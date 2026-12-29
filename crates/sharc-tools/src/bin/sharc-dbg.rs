@@ -6,8 +6,8 @@
 //! sharc-dbg --dap-stdio [PROGRAM.elf]   DAP server on stdin/stdout (VS Code "debugServer")
 //! sharc-dbg --dap-port N [PROGRAM.elf]  DAP server on TCP port N (one session)
 //! sharc-dbg --profile [--cycles N] [--block-ivt IDX] [--folded FILE] PROGRAM.elf
-//! options: -mcpu=adsp-2146x|adsp-2156x (default: the processor the ELF file was linked for),
-//! --cclk HZ (default 450000000 on the ADSP-2146x, 1000000000 on the ADSP-2156x), --exact
+//! options: -mcpu=adsp-2146x|adsp-2137x|adsp-2156x (default: the processor the ELF file was linked for),
+//! --cclk HZ (default 450000000 on the ADSP-2146x, 266000000 on the ADSP-2137x, 1000000000 on the ADSP-2156x), --exact
 //! (undefined behaviour stops the run: undefined opcodes and the PGR's loop rules, see
 //! `sharc::exec::LoopRule`; otherwise they are warnings)
 //! ```
@@ -36,7 +36,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
 
 fn usage() -> ! {
-    eprintln!("usage: sharc-dbg [-mcpu=adsp-2146x|adsp-2156x] [--dap-stdio | --dap-port N | --profile] [--cycles N] [--block-ivt IDX] [--folded FILE] [--cclk HZ] [--exact] [PROGRAM.elf]");
+    eprintln!("usage: sharc-dbg [-mcpu=adsp-2146x|adsp-2137x|adsp-2156x] [--dap-stdio | --dap-port N | --profile] [--cycles N] [--block-ivt IDX] [--folded FILE] [--cclk HZ] [--exact] [PROGRAM.elf]");
     std::process::exit(2)
 }
 
@@ -169,7 +169,7 @@ fn dap_tcp(dbg: Debugger, port: u16) {
 /// The simulator's index of the interrupt at position `n` of the processor's vector table.
 fn ivt_index(cpu: Cpu, n: u8) -> u8 {
     match cpu {
-        Cpu::Adsp2146x => n,
+        Cpu::Adsp2146x | Cpu::Adsp2137x => n,
         Cpu::Adsp2156x => *ivt::PLUS_TABLE
             .get(usize::from(n))
             .unwrap_or_else(|| usage()),
