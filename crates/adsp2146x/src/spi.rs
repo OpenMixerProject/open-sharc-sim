@@ -1387,7 +1387,7 @@ impl Adsp2146x {
             0 => self.boot_spi_slave(link),
             1 => self.boot_spi_master(link),
             2 => self.boot_ami(link),
-            4 => self.boot_link_port(link),
+            4 if !self.is_21489 => self.boot_link_port(link),
             3 => return, // no boot: the core starts from internal ROM
             n => {
                 self.info(format!("BOOT_CFG={n} is reserved (DS table 8)"));

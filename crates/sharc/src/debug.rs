@@ -122,11 +122,11 @@ pub struct Setup {
 }
 
 // TRLC-LINKS: REQ-SIM-043
-/// The core clock of the fastest grade of each processor: 450 MHz (ADSP-21469), 266 MHz
+/// The core clock of the fastest grade of each processor: 450 MHz (ADSP-21469/21489), 266 MHz
 /// (ADSP-21371), 1 GHz (ADSP-21569).
 pub fn default_cclk(cpu: Cpu) -> u64 {
     match cpu {
-        Cpu::Adsp2146x => 450_000_000,
+        Cpu::Adsp2146x | Cpu::Adsp21489 => 450_000_000,
         Cpu::Adsp2137x => 266_000_000,
         Cpu::Adsp2156x => 1_000_000_000,
     }

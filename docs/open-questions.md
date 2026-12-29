@@ -271,6 +271,18 @@ question, then the model's choice.
     - Application code that reads LSTAT in its link ISR and discards the value is not affected
       by the choice. UNVERIFIED on hardware.
 
+59. **ADSP-21489 SDRAM reset/idle status polarity** (HWR rev 1.1, A-37 table A-15,
+    4-158, appendix B). Table A-15 says SDRS=1 means a power-up sequence occurred,
+    but appendix B resets SDSTAT0 to 8 and 4-158 says SDRS=1 means initialization
+    has not been initiated. Model: the reset value and programming procedure;
+    SDRS clears at the dummy access that starts initialization. SDCI follows the
+    table's numeric descriptions (0=idle, 1=access), despite its "Idle" name;
+    it is asserted during initialization and cleared at completion. Ordinary
+    access/refresh SDCI timing and SDSTAT1 bank state are not implemented.
+    Initialization timing counts precharge, eight tRFC=tRAS+tRP refreshes and
+    two load-mode clocks (4-32..4-42, A-33); extra controller overhead is not
+    specified or calibrated. These choices are unverified on silicon.
+
 ## sharc
 
 PGR = SHARC Processor Programming Reference rev 2.4, HWR = ADSP-214xx Hardware Reference rev 1.1.

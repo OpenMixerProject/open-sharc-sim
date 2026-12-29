@@ -4,12 +4,13 @@ A simulator of the **Analog Devices SHARC** family of digital signal processors 
 in Rust from the public manuals. It runs SHARC programs on an ordinary PC, instruction for
 instruction, and tells you what they computed and how many cycles they took.
 
-Three chips are simulated:
+Four chips are simulated:
 
 | chip | what is simulated |
 |---|---|
 | ADSP-2146x (e.g. ADSP-21469) | the SHARC core and its on-chip peripherals: DMA, SPI, serial ports, the signal routing unit, timers, the external memory port, the FIR/IIR accelerators and more |
 | ADSP-2137x (ADSP-21371 profile) | classic ISA, four SRAM banks, IVT at 0x90000, clocks, interrupts, SDRAM, SPI boot and SPORT DMA with SRU routing |
+| ADSP-21489 | the SHARC core with its own identity and the same 5-Mbit internal RAM/IVT map as the ADSP-21469; shared peripherals plus access-triggered SDR SDRAM initialization instead of DDR2 ([integration and limitations](docs/adsp21489.md)) |
 | ADSP-2156x (e.g. ADSP-21569) | the SHARC+ core |
 
 ## Why this exists
@@ -91,7 +92,7 @@ functions (cycles, instructions, stalls):
 
 The ELF file says which processor it was linked for, and `sharc-dbg` runs it on that one, in every
 mode (command line, `--profile`, `--dap-stdio`, `--dap-port`). `-mcpu=adsp-2146x`,
-`-mcpu=adsp-2137x` or `-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
+`-mcpu=adsp-2137x`, `-mcpu=adsp-21489` or `-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
 the option for SHARC+ code (the default is the ADSP-2146x).
 
 | | ADSP-2146x | ADSP-2156x |
@@ -151,6 +152,9 @@ bit-identical [reciprocal square root seeds](docs/open-questions.md).
 Shared 2146x peripherals outside the tested
 21371 subset may still expose other-device registers. No internal ROM image is
 included. Recreate saved states when changing simulator versions.
+The ADSP-21489 uses the ADSP-2146x core pipeline and memory layout at 450 MHz by default.
+Like the 2146x, the debugger alone has no external memory or peripherals; an embedded board
+model selects the 21489 peripherals separately.
 
 `sharc-dbg` has no external DDR2 for the ADSP-2146x: a program with data or code there does not
 load. The 64-bit floating-point values of the ADSP-2156x are shown as their two 32-bit registers

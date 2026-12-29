@@ -153,6 +153,8 @@ impl Sharc {
     /// Select the processor the core models. The ADSP-2146x is the default; a SHARC+ core runs
     /// in the step tier only (the fast and JIT tiers are built for the 2146x pipeline). An
     /// ADSP-2137x shares the classic pipeline but has its own ISA, SRAM and IVT.
+    /// The ADSP-21489 shares the 21469's pipeline, 5-Mbit RAM map and vector table
+    /// (DS-2148x rev I table 5), but retains its own ELF/debug identity.
     pub fn set_cpu(&mut self, cpu: Cpu) {
         let plus = cpu.core() == target::Core::SharcPlus;
         if self.cpu() != cpu {
@@ -166,6 +168,7 @@ impl Sharc {
         }
         self.core.plus_ivt = plus;
         self.core.sharc_2137x = cpu.core() == target::Core::Sharc2137x;
+        self.core.sharc_21489 = cpu == Cpu::Adsp21489;
         self.side.mem.plus_layout = plus;
         self.side.mem.adsp2137x = self.core.sharc_2137x;
         if plus && self.side.ext.is_none() {
@@ -181,6 +184,7 @@ impl Sharc {
         match &self.plus {
             Some(p) => p.cpu,
             None if self.core.sharc_2137x => Cpu::Adsp2137x,
+            None if self.core.sharc_21489 => Cpu::Adsp21489,
             None => Cpu::Adsp2146x,
         }
     }

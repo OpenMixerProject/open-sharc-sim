@@ -140,6 +140,9 @@ impl Adsp2146x {
             return (2 * self.cclk_hz()) / halves;
         }
         let div = match self.sys.eff_epckr & 7 {
+            // HWR table A-3: SDRAM additionally supports 2.5:1 and 3.5:1.
+            1 if self.is_21489 => return self.cclk_hz() * 2 / 5,
+            3 if self.is_21489 => return self.cclk_hz() * 2 / 7,
             2 => 3,
             4 => 4,
             _ => 2,
@@ -347,7 +350,12 @@ impl Adsp2146x {
         if kind != ResetKind::PowerOn {
             return;
         }
-        let pm = clkcfg_pllm(self.cfg.clk_cfg);
+        // DS-2148x CLK_CFG pin table: 00 = 8:1, unlike the 21469's 6:1.
+        let pm = if self.is_21489 && self.cfg.clk_cfg & 3 == 0 {
+            8
+        } else {
+            clkcfg_pllm(self.cfg.clk_cfg)
+        };
         // PMCTL reset: PLLM = CLK_CFG ratio, PLLD = 00 (/2), LCKR = 10 (3.0, HWR A-10),
         // CRAT = CLK_CFG pins; EPCKR not stated (open question 16): 000
         let v =

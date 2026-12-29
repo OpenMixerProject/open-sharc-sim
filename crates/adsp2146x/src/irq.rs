@@ -369,7 +369,7 @@ impl Adsp2146x {
         self.irq.dai_in = 0;
         self.irq.dpi_in = 0;
         // link port boot: P1I is the LP0 interrupt at reset (HWR 24-21)
-        if !self.is_2137x() && self.cfg.boot_cfg == 4 {
+        if !self.is_2137x() && !self.is_21489 && self.cfg.boot_cfg == 4 {
             let v = (self.ir(PICR0) & !(0x1F << 5)) | ((src::LP0 as u32) << 5);
             self.ir_set(PICR0, v);
         }

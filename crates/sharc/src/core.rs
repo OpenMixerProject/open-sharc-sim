@@ -279,6 +279,11 @@ pub struct Core {
     #[cfg_attr(feature = "snapshot", serde(skip))]
     pub sharc_2137x: bool,
 
+    /// ADSP-21489 identity; its 5-Mbit RAM and IVT match the 21469 (DS-2148x table 5).
+    /// Selected by `Sharc::set_cpu`, not by a snapshot.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub sharc_21489: bool,
+
     /// Address of the next instruction to execute.
     pub pc: u32,
     pub pcstk: [u32; PCSTK_DEPTH],
@@ -338,6 +343,7 @@ impl Default for Core {
             iop_core: [0; 0xA0],
             plus_ivt: false,
             sharc_2137x: false,
+            sharc_21489: false,
             pc: 0,
             pcstk: [0; PCSTK_DEPTH],
             pcstkp: 0,
@@ -1200,9 +1206,11 @@ impl Core {
     /// Reset (PGR table A-18): registers to their reset values; memory is kept.
     pub fn reset(&mut self) {
         let (iop, sharc_2137x) = (self.iop_core, self.sharc_2137x);
+        let sharc_21489 = self.sharc_21489;
         *self = Core::default();
         self.iop_core = iop;
         self.sharc_2137x = sharc_2137x;
+        self.sharc_21489 = sharc_21489;
         self.update_stack_flags();
     }
 }

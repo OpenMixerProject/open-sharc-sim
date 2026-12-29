@@ -105,6 +105,7 @@ const DLL_LOCKED: u32 = 1 << 30;
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 pub enum ExtBank {
     /// SDR SDRAM on ADSP-2137x, with 32-bit logical word addresses.
+    /// SDR SDRAM bank n on the ADSP-21489 (DS-2148x table 7).
     Sdram(u8),
     /// DDR2 bank n (EPCTL.BnSD = 1), DS table 6 address map
     Ddr2(u8),
@@ -388,12 +389,18 @@ impl Adsp2146x {
     pub(crate) fn ep_init(&mut self) {
         let mut g = [0usize; NGLOB];
         for (id, addr, name, rst, mut wm, fl) in EP_GLOBAL {
-            if self.is_2137x() && id >= DDR2CTL0 {
+            if (self.is_2137x() || self.is_21489) && id >= DDR2CTL0 {
                 continue;
             }
             if self.is_2137x() && (AMICTL0..=AMICTL0 + 3).contains(&id) {
                 wm |= 6; // BW16 and BW32 are valid on the 21371 (HWR A-22).
             }
+            // HWR 24-4: a running reset must not disconnect the retained SDRAM banks.
+            let fl = if self.is_21489 && id == EPCTL {
+                fl | KEEP_RUN
+            } else {
+                fl
+            };
             g[id as usize] = self.r.add((addr, name), (rst, wm, 0, fl), (Blk::Ep, id, 0));
         }
         if self.is_2137x() {
@@ -493,7 +500,11 @@ impl Adsp2146x {
             });
         }
         Some(if self.eg(EPCTL) >> b & 1 != 0 {
-            ExtBank::Ddr2(b)
+            if self.is_21489 {
+                ExtBank::Sdram(b)
+            } else {
+                ExtBank::Ddr2(b)
+            }
         } else {
             ExtBank::Ami(b)
         })
@@ -515,7 +526,7 @@ impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008
     /// DDR2 controller ready for accesses (power-up sequence done, interface enabled).
     pub fn ddr2_ready(&self) -> bool {
-        if self.is_2137x() {
+        if self.is_2137x() || self.is_21489 {
             return false;
         }
         let st = self.eg(DDR2STAT0);
@@ -539,7 +550,7 @@ impl Adsp2146x {
             return false;
         }
         match self.ext_bank(addr) {
-            Some(ExtBank::Sdram(b)) => {
+            Some(ExtBank::Sdram(b)) if self.is_2137x() => {
                 // MSEN multiplexes MS2/MS3 only; MS0/MS1 are dedicated pins (A-5).
                 if b >= 2 && link.sysctl() & (1 << 20) == 0 {
                     return false;
@@ -564,6 +575,7 @@ impl Adsp2146x {
                 false
             }
             Some(ExtBank::Ddr2(b)) => self.ddr2_access_ok(addr, b, rw),
+            Some(ExtBank::Sdram(_)) => self.sdram_access(),
             Some(ExtBank::Ami(b)) => {
                 if !self.ami_config(b).enabled {
                     // void access without bank select (HWR A-28)
@@ -1114,12 +1126,13 @@ impl Adsp2146x {
     /// Time of one 32-bit word to/from an address.
     pub(crate) fn ext_word_ps(&self, ext: u32) -> Ps {
         match self.ext_bank(ext) {
-            Some(ExtBank::Sdram(_)) => {
+            Some(ExtBank::Sdram(_)) if self.is_2137x() => {
                 // Functional, conservative nonsequential read estimate, not DDR2 geometry.
                 let ctl = self.eg(SDCTL);
                 let n = (ctl & 3) + ((ctl >> 24) & 7) + 2;
                 u64::from(n) * sim_core::PS_PER_S / self.ep_clk_hz().max(1)
             }
+            Some(ExtBank::Sdram(_)) => self.sdram_word_ps(),
             Some(ExtBank::Ami(b)) => {
                 let cfg = self.ami_config(b);
                 let hc = (self.eg(AMICTL0 + b as u16) >> 11) & 7;
