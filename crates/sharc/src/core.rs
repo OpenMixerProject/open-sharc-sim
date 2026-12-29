@@ -236,6 +236,14 @@ impl ICache {
     }
 }
 
+/// In-flight instructions surviving IDLE or a loop-end self-store.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub enum Prefetch {
+    Idle(u32, u64, bool),
+    LoopStore { end: u32, word: u64, last: u64 },
+}
+
 /// The SHARC core state.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -287,9 +295,8 @@ pub struct Core {
     /// first allowed boundary (PGR table 4-10, loader manual 5-31).
     pub pending_irq: Option<u8>,
     pub idle: bool,
-    /// Instruction words already in the pipeline when IDLE suspended the sequencer (PGR table
-    /// 4-12): (address, word, visa). They execute from here unless the flow changes.
-    pub prefetch: Vec<(u32, u64, bool)>,
+    /// Already fetched instructions execute from here unless the flow changes.
+    pub prefetch: Vec<Prefetch>,
     /// Boot idle: the boot peripheral's interrupt is serviced regardless of masks (PGR 4-29).
     pub boot: bool,
     pub latent: Vec<Latent>,

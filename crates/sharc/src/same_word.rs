@@ -47,6 +47,16 @@ pub(crate) fn place(addr: u32, w: Width, plus: bool) -> Option<Loc> {
 }
 
 // TRLC-LINKS: REQ-SIM-009
+/// Device-aware alias location. Unlike coordinate-only `place`, rejects reserved and ROM
+/// internal words, including partial words crossing the ADSP-21371 SRAM boundary.
+pub(crate) fn place_in(addr: u32, w: Width, mem: &mem::InternalMem) -> Option<Loc> {
+    match mem::space(addr) {
+        Space::Iop | Space::Ext => place(addr, w, mem.plus_layout),
+        _ => mem.locate_ram(addr, w),
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-009
 const fn shorts(w: Width) -> usize {
     match w {
         Width::W16 => 1,
@@ -114,4 +124,22 @@ impl std::fmt::Display for Meeting {
             self.dm, self.pm
         )
     }
+}
+
+// TRLC-LINKS: REQ-SIM-009
+#[test]
+fn device_bounds_preserve_only_real_sram_aliases() {
+    let mut m = mem::InternalMem::default();
+    m.adsp2137x = true;
+    assert!(overlap(
+        place_in(0x9_0000, Width::W48, &m).unwrap(),
+        place_in(0x9_8000, Width::W32, &m).unwrap()
+    ));
+    assert_eq!(place_in(0x9_0000, Width::W32, &m), None);
+    assert_eq!(place_in(0x9_1555, Width::W48, &m), None);
+    assert_eq!(place_in(0x8_0000, Width::W48, &m), None);
+    assert_eq!(
+        place_in(0x40_0000, Width::W32, &m),
+        place(0x40_0000, Width::W32, false)
+    );
 }

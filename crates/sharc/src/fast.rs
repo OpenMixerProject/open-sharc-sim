@@ -557,7 +557,7 @@ impl JitKey {
         let s = &self.spec;
         let same = (c.n, c.end, c.simd, c.plus, c.tag) == (self.n, s.end, s.simd, s.plus, self.tag);
         let mode = c.mode.alusat == s.mode.alusat && c.mode.rnd == s.mode.rnd;
-        same && mode && c.guards & !s.guards == 0
+        same && c.adsp2137x == s.adsp2137x && mode && c.guards & !s.guards == 0
     }
 }
 
@@ -715,6 +715,8 @@ struct BlockRun {
     imdw: u8,
     /// ADSP-2156x memory layout (`InternalMem::plus_layout`).
     plus: bool,
+    /// ADSP-21371 physical SRAM bounds.
+    adsp2137x: bool,
     irptl0: u32,
     lirptl0: u32,
     gen0: u64,
@@ -740,7 +742,7 @@ impl BlockRun {
     // TRLC-LINKS: REQ-SIM-002
     /// RAM normal-word address not in an IMDW block.
     fn nw_ok(&self, a: u32) -> bool {
-        match InternalMem::nw32(a, self.plus) {
+        match InternalMem::nw32_for(a, self.plus, self.adsp2137x) {
             Some((b, _)) => self.imdw >> b & 1 == 0,
             None => false,
         }
@@ -938,17 +940,17 @@ impl Sharc {
     fn code_word(&mut self, pc: u32) -> Option<(u64, bool)> {
         match mem::space(pc) {
             Space::Nw => self.side.mem.read48(pc).ok().map(|w| (w, false)),
-            Space::Sw => {
+            Space::Sw if self.cpu().has_visa() => {
                 let m = &self.side.mem;
                 let first = m.read(pc, mem::Width::W16).ok()?;
                 let p1 = m.read(pc + 1, mem::Width::W16).unwrap_or(0);
                 let p2 = m.read(pc + 2, mem::Width::W16).unwrap_or(0);
                 Some((first << 32 | p1 << 16 | p2, true))
             }
-            Space::Ext => {
+            Space::Ext if !self.core.sharc_2137x || pc < 0x0400_0000 => {
+                let visa = self.ext_is_visa(pc);
                 let e = self.side.ext.as_mut()?;
                 e.code_gen()?;
-                let visa = pc >= 0x60_0000;
                 e.fetch(pc, visa).map(|w| (w, visa))
             }
             _ => None,
@@ -960,7 +962,7 @@ impl Sharc {
     fn mark(&mut self, u: &Uop, visa: bool) {
         match mem::space(u.pc) {
             Space::Nw => {
-                if let Some((b, s)) = mem::locate48(u.pc, self.side.mem.plus_layout) {
+                if let Some((b, s, _)) = self.side.mem.locate_ram(u.pc, mem::Width::W48) {
                     self.side.mem.mark_code(b, s, 3);
                 }
             }
@@ -1176,6 +1178,7 @@ impl Sharc {
             guards,
             simd,
             plus: self.side.mem.plus_layout,
+            adsp2137x: self.side.mem.adsp2137x,
         };
         let key = JitKey { n, tag, spec };
         if blk.jit.as_ref().is_some_and(|c| !key.fits(c)) {
@@ -1488,9 +1491,8 @@ impl Sharc {
         // SIMD: PEy accesses the next word too
         let (lo, hi) = range?;
         let hi = if req.simd { hi.checked_add(1)? } else { hi };
-        let plus = self.side.mem.plus_layout;
         let (Some((k0, s0)), Some((k1, s1))) =
-            (InternalMem::nw32(lo, plus), InternalMem::nw32(hi, plus))
+            (self.side.mem.nw32_ram(lo), self.side.mem.nw32_ram(hi))
         else {
             return None;
         };
@@ -1563,6 +1565,7 @@ impl Sharc {
             simd: m1 & M1::PEYEN != 0,
             imdw,
             plus: self.side.mem.plus_layout,
+            adsp2137x: self.side.mem.adsp2137x,
             irptl0: self.core.irptl,
             lirptl0: self.core.lirptl,
             gen0: blk.gen,
@@ -1603,7 +1606,10 @@ impl Sharc {
             Shape::Jump(t) | Shape::JumpDb { t, cj: false } => {
                 r.lend == u32::MAX || !self.leaves_loop(u.pc, self.target(u.pc, t))
             }
-            Shape::XMove { addr, reg, .. } => r.xmove_ok(self.xaddr(addr).0, reg),
+            Shape::XMove { addr, reg, write } => {
+                // Let move_store replicate shared DAG sources on classic SIMD cores.
+                !(write && r.simd && !r.plus && reg.is_dag()) && r.xmove_ok(self.xaddr(addr).0, reg)
+            }
             _ => true,
         }
     }
@@ -1698,7 +1704,7 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// External instruction fetch at the start of the instruction, as in `fetch`.
     fn time_ext_fetch(&mut self, pc: u32, acc: u64, bus: &mut dyn mem::SharcBus) {
-        let visa = pc >= 0x60_0000;
+        let visa = self.ext_is_visa(pc);
         let wt = if visa {
             mem::Width::W16
         } else {
@@ -1971,10 +1977,13 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// An internal normal-word data move (checked), PEy's at the next word.
     fn fast_int_move(&mut self, x: &mut UopRun, f: FAccess) {
-        let plus = self.side.mem.plus_layout;
-        let bs = InternalMem::nw32(f.a, plus).expect("checked");
-        let by =
-            x.ey.then(|| InternalMem::nw32(f.a.wrapping_add(1), plus).expect("checked"));
+        let bs = self.side.mem.nw32_ram(f.a).expect("checked");
+        let by = x.ey.then(|| {
+            self.side
+                .mem
+                .nw32_ram(f.a.wrapping_add(1))
+                .expect("checked")
+        });
         let reg = f.m.reg as usize;
         if f.m.write {
             if x.ex {
@@ -2068,10 +2077,13 @@ impl Sharc {
     /// The internal access of an `XMove` (with PEy's at the next word for a data register in
     /// SIMD); the values loaded.
     fn xmove_int(&mut self, x: &UopRun, xm: XMoveAt) -> Option<(u32, Option<u32>)> {
-        let plus = self.side.mem.plus_layout;
-        let (b, s) = InternalMem::nw32(xm.a, plus).expect("checked");
-        let y = (x.simd && xm.reg.is_dreg())
-            .then(|| InternalMem::nw32(xm.a.wrapping_add(1), plus).expect("checked"));
+        let (b, s) = self.side.mem.nw32_ram(xm.a).expect("checked");
+        let y = (x.simd && xm.reg.is_dreg()).then(|| {
+            self.side
+                .mem
+                .nw32_ram(xm.a.wrapping_add(1))
+                .expect("checked")
+        });
         if !xm.write {
             let v = self.side.mem.rd32(b, s);
             return Some((v, y.map(|(b1, s1)| self.side.mem.rd32(b1, s1))));

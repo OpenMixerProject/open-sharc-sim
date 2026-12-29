@@ -152,10 +152,13 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-008
     /// Select the processor the core models. The ADSP-2146x is the default; a SHARC+ core runs
     /// in the step tier only (the fast and JIT tiers are built for the 2146x pipeline). An
-    /// ADSP-2137x runs on the ADSP-2146x model: same pipeline, its internal memory lies inside
-    /// the ADSP-21469's (data sheets, table 3 each), only the vector table is elsewhere.
+    /// ADSP-2137x shares the classic pipeline but has its own ISA, SRAM and IVT.
     pub fn set_cpu(&mut self, cpu: Cpu) {
         let plus = cpu.core() == target::Core::SharcPlus;
+        if self.cpu() != cpu {
+            self.flush_code();
+            self.core.icache = Default::default();
+        }
         self.plus = plus.then(|| Box::new(PlusState::new(cpu)));
         if plus {
             self.slow_only = true;
@@ -164,6 +167,7 @@ impl Sharc {
         self.core.plus_ivt = plus;
         self.core.sharc_2137x = cpu.core() == target::Core::Sharc2137x;
         self.side.mem.plus_layout = plus;
+        self.side.mem.adsp2137x = self.core.sharc_2137x;
         if plus && self.side.ext.is_none() {
             self.side.ext = Some(Box::new(sysmem::SysMem::default()));
         }

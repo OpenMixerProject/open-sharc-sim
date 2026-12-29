@@ -140,6 +140,9 @@ impl Setup {
         if cpu != s.cpu() {
             s.set_cpu(cpu);
         }
+        if cpu == Cpu::Adsp2137x {
+            s.side.ext = Some(Box::new(crate::ddr2::Sdram21371::default()));
+        }
         s
     }
 }
@@ -179,22 +182,71 @@ impl Debugger {
     // TRLC-LINKS: REQ-SIM-043
     /// Load an executable (sections, entry point, debug info) into the core as it is.
     pub fn load_elf(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.load_object(&elf::parse(bytes)?)
+        let o = elf::parse(bytes)?;
+        if bytes.get(18..20) == Some(&[0x85, 0]) {
+            elf::dxe::validate_load(&self.sim, &o)?;
+        }
+        self.load_object(&o)
     }
 
     // TRLC-LINKS: REQ-SIM-043
     /// Load an executable, on a new core when this one is not the processor asked for
     /// (`setup`) or, without one, the processor the executable was linked for (if it says).
     pub fn load_program(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let o = elf::parse(bytes)?;
+        self.load_program_with_dxe_options(bytes, &elf::dxe::Options::default())
+    }
+
+    /// Load with explicit CCES reservation/device declarations. Open ELF is unchanged.
+    /// A CCES device declaration must agree with the debugger's device selection.
+    pub fn load_program_with_dxe_options(
+        &mut self,
+        bytes: &[u8],
+        options: &elf::dxe::Options,
+    ) -> Result<(), String> {
+        let dxe = bytes.get(18..20) == Some(&[0x85, 0]);
+        let o = if dxe {
+            if self.setup.cpu.zip(options.cpu).is_some_and(|(a, b)| a != b) {
+                return Err("conflicting DXE device selections".into());
+            }
+            elf::dxe::parse(
+                bytes,
+                &elf::dxe::Options {
+                    cpu: self.setup.cpu.or(options.cpu),
+                    no_init: options.no_init.clone(),
+                    zero_fill: options.zero_fill.clone(),
+                    entry: options.entry,
+                },
+            )?
+        } else {
+            elf::parse(bytes)?
+        };
         let now = self.sim.cpu();
         let cpu = self.setup.cpu.or(elf::cpu_of(&o)).unwrap_or(now);
-        if cpu != now {
-            let strict = self.sim.strict;
-            self.sim = self.setup.core(cpu);
-            self.sim.strict = strict;
+        // Keep the old session intact until the replacement has validated and loaded.
+        let mut replacement = (cpu != now).then(|| {
+            let mut sim = self.setup.core(cpu);
+            sim.strict = self.sim.strict;
+            sim
+        });
+        let sim = replacement.as_mut().unwrap_or(&mut self.sim);
+        let info = if dxe {
+            elf::dxe::validate_load(sim, &o)?;
+            // Debug information is fallible too; parse it before changing RAM/PC.
+            let info = DebugInfo::from_object(&o)?;
+            elf::load_object(sim, &o)?;
+            elf::start(sim, &o);
+            info
+        } else {
+            elf::load_parsed(sim, &o)?
+        };
+        if let Some(sim) = replacement {
+            self.sim = sim;
         }
-        self.load_object(&o)
+        self.info = Some(info);
+        let (double, long_double) = sharc_obj::float_abi_of(o.flags);
+        self.double_bits = Some(double.max(long_double)).filter(|&b| b != 0);
+        self.sync_breakpoints();
+        Ok(())
     }
 
     // TRLC-LINKS: REQ-SIM-043
