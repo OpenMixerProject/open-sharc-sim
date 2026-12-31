@@ -48,7 +48,7 @@ impl Sharc {
     pub fn ext_is_visa(&self, pc: u32) -> bool {
         match self.plus {
             Some(_) => sysmem::is_visa(pc),
-            None => pc >= 0x60_0000,
+            None => !self.core.sharc_2137x && pc >= 0x60_0000,
         }
     }
 

@@ -381,7 +381,21 @@ impl Adsp2146x {
         let mut reg = [0usize; NREG];
         for (k, name) in sport_reg_names(n).iter().enumerate() {
             let addr = appb_addr(name);
-            let (wm, fl, w1c) = REG_ATTR[k];
+            let (mut wm, mut fl, w1c) = REG_ATTR[k];
+            if self.cfg.ivt_nw == crate::IVT_NW_2137X {
+                // 2137x HWR tables 2-2, 2-10: internal DMA indices are
+                // 19-bit offsets from 0x80000, not the 214xx external indices.
+                if k == usize::from(IIA) || k == usize::from(IIB) {
+                    wm = 0x7FFFF;
+                } else if k == usize::from(CPA) || k == usize::from(CPB) {
+                    wm = 0xFFFFF;
+                } else if k == SPCTLN as usize {
+                    // SPCTLN/ETDINTEN is a 214xx extension, absent from the
+                    // 2137x register listing. Keep an inert slot for shared state.
+                    wm = 0;
+                    fl = RO;
+                }
+            }
             reg[k] = self.r.add(
                 (addr, name.clone()),
                 (0, wm, w1c, fl),
@@ -407,7 +421,7 @@ impl Adsp2146x {
             c: cc,
             cp: Some(cp),
             tcb: vec![cp, cc, im, ii],
-            ext: true,
+            ext: self.cfg.ivt_nw != crate::IVT_NW_2137X,
             tcb_cyc: 26,
             req: crate::arb::Req::sport(n, c),
             ..Default::default()

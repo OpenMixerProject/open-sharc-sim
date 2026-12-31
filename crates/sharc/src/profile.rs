@@ -109,7 +109,7 @@ struct Retire {
 /// core (PRM 4-70).
 fn entry_cycles(cpu: Cpu) -> u32 {
     match cpu {
-        Cpu::Adsp2146x => 4,
+        Cpu::Adsp2146x | Cpu::Adsp2137x | Cpu::Adsp21489 => 4,
         Cpu::Adsp2156x => 11,
     }
 }

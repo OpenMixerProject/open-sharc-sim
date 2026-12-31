@@ -603,10 +603,12 @@ version = "0.3.2"
 name = "sharc-tools"
 version = "0.1.0"
 dependencies = [
+ "adsp2146x",
  "sharc",
  "sharc-as",
  "sharc-cc",
  "sharc-isa",
+ "sim-core",
 ]
 
 [[package]]

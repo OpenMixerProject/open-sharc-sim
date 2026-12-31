@@ -14,6 +14,8 @@ use sharc_isa::target::Cpu;
 pub use sharc_obj::debug::DebugInfo;
 use sharc_obj::Object;
 
+pub mod dxe;
+
 // TRLC-LINKS: REQ-SIM-030
 /// Place every allocated section of `o` in memory. Returns the number of words written.
 pub fn load_object(sim: &mut Sharc, o: &Object) -> Result<u64, String> {
@@ -79,12 +81,18 @@ fn write_word(sim: &mut Sharc, (a, w): (u32, Width), v: u64) -> bool {
 /// Load an executable: place its sections, select the internal-RAM IVT (SYSCTL.IIVT, PGR
 /// 7-27; PRM table 30-8) and start at the entry point. Returns its debug information.
 pub fn load_elf(sim: &mut Sharc, bytes: &[u8]) -> Result<DebugInfo, String> {
+    if bytes.get(18..20) == Some(&[0x85, 0]) {
+        return dxe::load(sim, bytes, &dxe::Options::default());
+    }
     load_parsed(sim, &parse(bytes)?)
 }
 
 // TRLC-LINKS: REQ-SIM-030
 /// Parse an executable.
 pub fn parse(bytes: &[u8]) -> Result<Object, String> {
+    if bytes.get(18..20) == Some(&[0x85, 0]) {
+        return dxe::parse(bytes, &dxe::Options::default());
+    }
     Object::parse(bytes).map_err(|e| format!("{e:?}"))
 }
 

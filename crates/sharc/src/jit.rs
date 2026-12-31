@@ -86,6 +86,8 @@ pub struct Compiled {
     pub simd: bool,
     /// Compiled for the ADSP-2156x memory layout.
     pub plus: bool,
+    /// Compiled for the ADSP-21371 physical SRAM bounds.
+    pub adsp2137x: bool,
     /// Caller's key for the static cycle costs (PM-conflict stalls).
     pub tag: u64,
 }
@@ -102,6 +104,7 @@ impl Clone for Compiled {
             guards: self.guards,
             simd: self.simd,
             plus: self.plus,
+            adsp2137x: self.adsp2137x,
             tag: self.tag,
         }
     }
@@ -209,6 +212,8 @@ pub struct Spec {
     /// ADSP-2156x memory layout (`InternalMem::plus_layout`): the RAM bounds of the inline
     /// normal-word checks.
     pub plus: bool,
+    /// ADSP-21371 SRAM bounds, independent of alias coordinate layout.
+    pub adsp2137x: bool,
 }
 
 /// JIT compiler (not built: feature `jit` off).
@@ -389,6 +394,7 @@ mod imp {
                 guards: spec.guards,
                 simd: spec.simd,
                 plus: spec.plus,
+                adsp2137x: spec.adsp2137x,
                 tag: 0,
             })
         }
@@ -427,6 +433,7 @@ mod imp {
                 used_i,
                 simd: spec.simd,
                 plus: spec.plus,
+                adsp2137x: spec.adsp2137x,
             };
             let mut g = Gen::new(&mut b, hsig, gs);
             g.body(ops, cost, spec.lce);
@@ -508,6 +515,7 @@ mod imp {
         used_i: u16,
         simd: bool,
         plus: bool,
+        adsp2137x: bool,
     }
 
     /// Where an instruction leaves compiled code when a check fails: the exit block, with the
@@ -599,6 +607,8 @@ mod imp {
         guards: u16,
         /// ADSP-2156x memory layout (`mem::ram_shorts`).
         plus: bool,
+        /// ADSP-21371 physical SRAM bounds.
+        adsp2137x: bool,
         /// Body length.
         n: usize,
         /// Flag groups the current instruction need not compute (dead: overwritten before
@@ -750,6 +760,7 @@ mod imp {
                 pushed,
                 guards: gs.guards,
                 plus: gs.plus,
+                adsp2137x: gs.adsp2137x,
                 n: 0,
                 skip_alu: false,
                 skip_mul: false,
@@ -1138,8 +1149,8 @@ mod imp {
             let s = self.b.ins().ishl_imm_u(lo17, 1);
             let low = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, blk, 2);
             let (ram_a, ram_b) = (
-                crate::mem::ram_shorts(0, self.plus),
-                crate::mem::ram_shorts(2, self.plus),
+                crate::mem::ram_shorts_for(0, self.plus, self.adsp2137x),
+                crate::mem::ram_shorts_for(2, self.plus, self.adsp2137x),
             );
             let lo_a = self.c32(ram_a.0 as i64);
             let z = self.c32(ram_b.0 as i64);

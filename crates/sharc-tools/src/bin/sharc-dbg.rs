@@ -6,8 +6,8 @@
 //! sharc-dbg --dap-stdio [PROGRAM.elf]   DAP server on stdin/stdout (VS Code "debugServer")
 //! sharc-dbg --dap-port N [PROGRAM.elf]  DAP server on TCP port N (one session)
 //! sharc-dbg --profile [--cycles N] [--block-ivt IDX] [--folded FILE] PROGRAM.elf
-//! options: -mcpu=adsp-2146x|adsp-2156x (default: the processor the ELF file was linked for),
-//! --cclk HZ (default 450000000 on the ADSP-2146x, 1000000000 on the ADSP-2156x), --exact
+//! options: -mcpu=adsp-2146x|adsp-2137x|adsp-21489|adsp-2156x (default: the processor the ELF file was linked for),
+//! --cclk HZ (default 450000000 on the ADSP-2146x, 266000000 on the ADSP-2137x, 1000000000 on the ADSP-2156x), --exact
 //! (undefined behaviour stops the run: undefined opcodes and the PGR's loop rules, see
 //! `sharc::exec::LoopRule`; otherwise they are warnings)
 //! ```
@@ -24,19 +24,20 @@
 //! words); without VIEW what the address names (`Debugger::natural_view`). `p` prints a register
 //! or the first unit of a variable: the ELF file has no variable types, so the value comes with
 //! its fixed- and floating-point readings.
-use sharc::dap::{DapServer, Standalone};
+use sharc::dap::{DapServer, DapTarget};
 use sharc::debug::{Debugger, Halt, Setup, StepKind};
 use sharc::memview::View;
 use sharc::profile::Profiler;
 use sharc::regs::ivt;
-use sharc::NullBus;
+use sharc::{NullBus, SharcBus};
 use sharc_isa::target::Cpu;
+use sharc_tools::adsp21371::{Board, Link};
 use sharc_tools::mcpu;
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
 
 fn usage() -> ! {
-    eprintln!("usage: sharc-dbg [-mcpu=adsp-2146x|adsp-2156x] [--dap-stdio | --dap-port N | --profile] [--cycles N] [--block-ivt IDX] [--folded FILE] [--cclk HZ] [--exact] [PROGRAM.elf]");
+    eprintln!("usage: sharc-dbg [-mcpu=adsp-2146x|adsp-2137x|adsp-21489|adsp-2156x] [--dap-stdio | --dap-port N | --profile] [--cycles N] [--block-ivt IDX] [--folded FILE] [--cclk HZ] [--exact] [--entry PC] [--no-init SECTION_INDEX] [--zero-fill SECTION_INDEX] [--spi-boot STREAM.ldr] [--spi-hz HZ] [PROGRAM.elf|PROGRAM.dxe]");
     std::process::exit(2)
 }
 
@@ -56,6 +57,9 @@ struct Opts {
     folded: Option<String>,
     setup: Setup,
     prog: Option<String>,
+    boot: Option<String>,
+    spi_hz: Option<u64>,
+    dxe: sharc::elf::dxe::Options,
     exact: bool,
 }
 
@@ -71,6 +75,9 @@ impl Opts {
             folded: None,
             setup: Setup::default(),
             prog: None,
+            boot: None,
+            spi_hz: None,
+            dxe: Default::default(),
             exact: false,
         };
         let mut args = std::env::args().skip(1);
@@ -79,6 +86,15 @@ impl Opts {
             if !o.flag(&a) {
                 o.valued(&a, &mut v);
             }
+        }
+        if o.boot.is_none() && o.spi_hz.is_some() {
+            usage();
+        }
+        if o.boot.is_some() {
+            if o.prog.is_some() || o.setup.cpu.is_some_and(|cpu| cpu != Cpu::Adsp2137x) {
+                usage();
+            }
+            o.setup.cpu = Some(Cpu::Adsp2137x);
         }
         o
     }
@@ -105,7 +121,28 @@ impl Opts {
             "--cycles" => self.cycles = num(&v()).unwrap_or_else(|| usage()),
             "--block-ivt" => self.block = Some(num(&v()).unwrap_or_else(|| usage()) as u8),
             "--folded" => self.folded = Some(v()),
-            "--cclk" => self.setup.cclk = Some(num(&v()).unwrap_or_else(|| usage())),
+            "--spi-boot" => self.boot = Some(v()),
+            "--spi-hz" => {
+                self.spi_hz = Some(num(&v()).filter(|&n| n > 0).unwrap_or_else(|| usage()))
+            }
+            "--entry" => {
+                self.dxe.entry = Some(
+                    num(&v())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or_else(|| usage()),
+                )
+            }
+            "--zero-fill" => self
+                .dxe
+                .zero_fill
+                .push(v().parse().unwrap_or_else(|_| usage())),
+            "--no-init" => self
+                .dxe
+                .no_init
+                .push(v().parse().unwrap_or_else(|_| usage())),
+            "--cclk" => {
+                self.setup.cclk = Some(num(&v()).filter(|&n| n > 0).unwrap_or_else(|| usage()))
+            }
             _ => self.cpu(a),
         }
     }
@@ -141,7 +178,7 @@ fn debugger(o: &Opts) -> Debugger {
         if let (Some(cpu), Some(b)) = (o.setup.cpu, built.filter(|&b| Some(b) != o.setup.cpu)) {
             eprintln!("warning: {p} was linked for {b}, running it on {cpu} (-mcpu=)");
         }
-        if let Err(e) = dbg.load_program(&b) {
+        if let Err(e) = dbg.load_program_with_dxe_options(&b, &o.dxe) {
             eprintln!("{p}: {e}");
             std::process::exit(1);
         }
@@ -150,18 +187,16 @@ fn debugger(o: &Opts) -> Debugger {
 }
 
 /// Serve DAP on stdin/stdout.
-fn dap_stdio(dbg: Debugger) {
-    let mut t = Standalone { dbg, bus: NullBus };
+fn dap_stdio(mut t: Session) {
     let mut srv = DapServer::new(io::stdout());
     srv.serve(&mut t, io::stdin()).unwrap();
 }
 
 /// Serve one DAP session on a TCP port.
-fn dap_tcp(dbg: Debugger, port: u16) {
+fn dap_tcp(mut t: Session, port: u16) {
     let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     eprintln!("DAP server on 127.0.0.1:{port}");
     let (s, _) = l.accept().unwrap();
-    let mut t = Standalone { dbg, bus: NullBus };
     let mut srv = DapServer::new(s.try_clone().unwrap());
     srv.serve(&mut t, s).unwrap();
 }
@@ -169,7 +204,7 @@ fn dap_tcp(dbg: Debugger, port: u16) {
 /// The simulator's index of the interrupt at position `n` of the processor's vector table.
 fn ivt_index(cpu: Cpu, n: u8) -> u8 {
     match cpu {
-        Cpu::Adsp2146x => n,
+        Cpu::Adsp2146x | Cpu::Adsp2137x | Cpu::Adsp21489 => n,
         Cpu::Adsp2156x => *ivt::PLUS_TABLE
             .get(usize::from(n))
             .unwrap_or_else(|| usage()),
@@ -177,11 +212,14 @@ fn ivt_index(cpu: Cpu, n: u8) -> u8 {
 }
 
 /// Run the program under the profiler and print (and write the folded stacks of) the profile.
-fn profile(mut dbg: Debugger, o: Opts) {
+fn profile(mut session: Session, o: Opts) {
+    let dbg = &mut session.d;
     let info = dbg.info.clone();
     let block = o.block.map(|n| ivt_index(dbg.sim.cpu(), n));
     let p = Profiler::attach(&mut dbg.sim, info.clone(), block);
-    let x = dbg.sim.run(&mut NullBus, o.cycles, None);
+    let x = dbg
+        .sim
+        .run(bus(&mut session.board, &mut NullBus), o.cycles, None);
     eprintln!(
         "stopped: {:?} after {} cycles at {:#x}",
         x.reason, x.cycles, dbg.sim.core.pc
@@ -196,8 +234,29 @@ fn profile(mut dbg: Debugger, o: Opts) {
 
 // ENGMODEL-LINKS: IF-TOOLS-CLI
 fn main() {
-    let o = Opts::parse();
-    let dbg = debugger(&o);
+    let mut o = Opts::parse();
+    let mut d = debugger(&o);
+    let mut board = attach(&mut d);
+    if let Some(path) = &o.boot {
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                board
+                    .as_mut()
+                    .unwrap()
+                    .boot_spi(&mut d.sim, &bytes, o.spi_hz.unwrap_or(20_000_000))
+            });
+        if let Err(e) = result {
+            eprintln!("{path}: {e}");
+            std::process::exit(1);
+        }
+    }
+    let dbg = Session {
+        d,
+        board,
+        prof: None,
+        dxe: std::mem::take(&mut o.dxe),
+    };
     match o.mode {
         "dap" => dap_stdio(dbg),
         "tcp" => dap_tcp(dbg, o.port),
@@ -225,15 +284,47 @@ fn show_stop(d: &mut Debugger, h: &Halt) {
 /// An interactive CLI session.
 struct Session {
     d: Debugger,
-    bus: NullBus,
+    board: Option<Box<Board>>,
+    dxe: sharc::elf::dxe::Options,
     prof: Option<Arc<Mutex<Profiler>>>,
+}
+
+fn attach(d: &mut Debugger) -> Option<Box<Board>> {
+    (d.sim.cpu() == Cpu::Adsp2137x).then(|| Box::new(Board::new(&mut d.sim, 16_000_000)))
+}
+
+fn bus<'a>(board: &'a mut Option<Box<Board>>, empty: &'a mut NullBus) -> &'a mut dyn SharcBus {
+    match board {
+        Some(b) => b.as_mut(),
+        None => empty,
+    }
+}
+
+impl DapTarget for Session {
+    fn debugger(&mut self) -> &mut Debugger {
+        &mut self.d
+    }
+    fn resume(&mut self, max_cycles: u64) -> Halt {
+        self.d.cont(bus(&mut self.board, &mut NullBus), max_cycles)
+    }
+    fn step(&mut self, kind: StepKind) -> Halt {
+        self.d
+            .step(bus(&mut self.board, &mut NullBus), kind, 10_000_000)
+    }
+    fn launch(&mut self, program: &str) -> Result<(), String> {
+        let bytes = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
+        self.d.load_program_with_dxe_options(&bytes, &self.dxe)?;
+        self.board = attach(&mut self.d);
+        Ok(())
+    }
 }
 
 /// A CLI command: the session and the words of the command line.
 type Cmd = fn(&mut Session, &[&str]);
 
 /// The CLI commands by name.
-const CMDS: [(&str, Cmd); 16] = [
+const CMDS: &[(&str, Cmd)] = &[
+    ("io", cmd_io),
     ("b", cmd_break),
     ("break", cmd_break),
     ("del", cmd_del),
@@ -253,12 +344,7 @@ const CMDS: [(&str, Cmd); 16] = [
 ];
 
 /// The interactive CLI.
-fn cli(d: Debugger) {
-    let mut s = Session {
-        d,
-        bus: NullBus,
-        prof: None,
-    };
+fn cli(mut s: Session) {
     let stdin = io::stdin();
     loop {
         print!("(sharc) ");
@@ -274,7 +360,7 @@ fn cli(d: Debugger) {
         }
         match CMDS.iter().find(|c| c.0 == cmd) {
             Some(c) => (c.1)(&mut s, &w),
-            None => println!("commands: b LOC, del, c [N], s, n, si, finish, bt, regs [group], p EXPR, set R V, x ADDR [N] [w8|w16|w32|w40|w48|w64|f40], disas [ADDR] [N], prof, q"),
+            None => println!("commands: b LOC, del, c [N], s, n, si, finish, bt, regs [group], p EXPR, set R V, x ADDR [N] [w8|w16|w32|w40|w48|w64|f40], disas [ADDR] [N], io, prof, q"),
         }
     }
 }
@@ -311,10 +397,66 @@ fn cmd_del(s: &mut Session, _w: &[&str]) {
     s.d.set_address_breakpoints(&[]);
 }
 
+/// Drive external signals while the core is stopped. Clock and pin changes
+/// use the current virtual time; `c` advances both the CPU and peripherals.
+fn cmd_io(s: &mut Session, w: &[&str]) {
+    use adsp2146x::{AudioClockPins, ExtAudioClock, Port};
+    let Some(b) = s.board.as_mut() else {
+        println!("io requires ADSP-21371");
+        return;
+    };
+    let side = &mut s.d.sim.side;
+    let now = side.now();
+    let mut link = Link(side, &mut b.peers);
+    let args = w
+        .iter()
+        .skip(2)
+        .map(|v| u32::try_from(num(v)?).ok())
+        .collect::<Option<Vec<_>>>();
+    match (w.get(1).copied(), args.as_deref()) {
+        (Some("status"), Some([])) => println!(
+            "{now} ps, CCLK {} Hz, {} unimplemented; {}",
+            link.0.clock.hz,
+            b.chip.unimpl_count(),
+            b.chip.clock_report()
+        ),
+        (Some("log"), Some([])) => {
+            for e in b.chip.take_log() {
+                println!("{} ps: {}", e.at, e.msg);
+            }
+        }
+        (Some("dai"), Some(&[pin @ 1..=20, level @ 0..=1])) => b.chip.set_pin(
+            (Port::Dai, u8::try_from(pin).unwrap()),
+            level != 0,
+            &mut link,
+        ),
+        (Some("clock"), Some(&[fs @ 1..=20, clk @ 1..=20, hz, bits @ 1..=65536]))
+            if fs != clk && hz <= 1_000_000 =>
+        {
+            let clock = (hz != 0).then(|| ExtAudioClock::from_rate(now, hz.into(), bits));
+            b.chip.set_audio_clock(
+                AudioClockPins {
+                    fs: u8::try_from(fs).unwrap(),
+                    clk: Some(u8::try_from(clk).unwrap()),
+                },
+                clock,
+                &mut link,
+            );
+        }
+        (Some("ds"), Some(&[level @ 0..=1])) => b.chip.spi_set_ds(0, level != 0, &mut link),
+        (Some("spi"), Some(&[word])) => {
+            println!("{:#010x}", b.chip.spi_slave_xfer(0, (word, 32), &mut link))
+        }
+        _ => {
+            println!("io status | log | dai PIN LEVEL | clock FS CLK HZ BITS | ds LEVEL | spi WORD")
+        }
+    }
+}
+
 /// `c [N]`: continue (for at most N cycles).
 fn cmd_cont(s: &mut Session, w: &[&str]) {
     let n = w.get(1).and_then(|s| num(s)).unwrap_or(u64::MAX);
-    let h = s.d.cont(&mut s.bus, n);
+    let h = s.resume(n);
     show_stop(&mut s.d, &h);
 }
 
@@ -326,7 +468,7 @@ fn cmd_step(s: &mut Session, w: &[&str]) {
         "si" => StepKind::Instruction,
         _ => StepKind::Out,
     };
-    let h = s.d.step(&mut s.bus, k, 10_000_000);
+    let h = s.step(k);
     show_stop(&mut s.d, &h);
 }
 
@@ -395,7 +537,14 @@ fn cmd_examine(s: &mut Session, w: &[&str]) {
     let step = s.d.stride(a, v);
     for k in 0..n {
         let at = a.wrapping_add(k.wrapping_mul(step));
-        let x = s.d.peek(at, v);
+        let x = if at < 0x30000 && s.board.is_some() {
+            s.board
+                .as_ref()
+                .and_then(|b| b.chip.peek(at))
+                .map(u64::from)
+        } else {
+            s.d.peek(at, v)
+        };
         println!("{at:#08x}: {}", x.map_or("--".into(), |x| v.show(x)));
     }
 }

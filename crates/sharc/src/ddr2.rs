@@ -144,9 +144,89 @@ impl ExtMem for Ddr2X16 {
     }
 }
 
+/// Sparse SDRAM on the ADSP-21371. The storage and packing are the same as for
+/// x16 DDR2 (2137x HWR 3-62..65); the controller, clock and address map are not.
+/// The generic board populates all four banks (data sheet table 5). A board
+/// with just MS1 fitted can restrict the normal-word range before loading.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct Sdram21371 {
+    words: std::ops::Range<u32>,
+    storage: Ddr2X16,
+}
+
+impl Default for Sdram21371 {
+    fn default() -> Self {
+        Self::new(0x0020_0000..0x1000_0000)
+    }
+}
+
+impl Sdram21371 {
+    pub fn new(words: std::ops::Range<u32>) -> Self {
+        Self {
+            words,
+            storage: Ddr2X16::default(),
+        }
+    }
+
+    fn mapped(&self, addr: u32, w: Width) -> bool {
+        if !(0x0020_0000..0x1000_0000).contains(&addr) || w == Width::W64 {
+            return false;
+        }
+        let (first, count) = Ddr2X16::span(addr, w);
+        [first / 2, (first + count - 1) / 2]
+            .into_iter()
+            .all(|word| self.words.contains(&word) && word & 0x03ff_ffff <= 0x00ff_ffff)
+    }
+}
+
+impl ExtMem for Sdram21371 {
+    fn read(&mut self, addr: u32, w: Width) -> Option<u64> {
+        if !self.mapped(addr, w) {
+            return None;
+        }
+        self.storage.read(addr, w)
+    }
+    fn write(&mut self, addr: u32, w: Width, v: u64) -> bool {
+        self.mapped(addr, w) && self.storage.write(addr, w, v)
+    }
+    fn fetch(&mut self, addr: u32, visa: bool) -> Option<u64> {
+        // Both halves of a packed instruction must be on MS0 (DS p. 7).
+        if visa || addr >= 0x0100_0000 {
+            return None;
+        }
+        self.read(addr, Width::W48)
+    }
+    #[cfg(feature = "snapshot")]
+    fn snapshot_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+    fn box_clone(&self) -> Box<dyn ExtMem> {
+        Box::new(self.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdram_bank_limits_and_instruction_packing() {
+        let mut m = Sdram21371::default();
+        assert!(m.write(0x30_0000, Width::W32, 0x1122_3344));
+        assert!(m.write(0x30_0001, Width::W32, 0x5566_7788));
+        assert_eq!(m.fetch(0x20_0000, false), Some(0x7788_1122_3344));
+        assert_eq!(m.fetch(0x20_0000, true), None);
+        for bank in 0..4 {
+            let end = (bank << 26) + 0xff_ffff;
+            assert!(m.write(end, Width::W32, 123));
+            assert!(!m.write(end + 1, Width::W32, 124));
+        }
+        let mut ms1 = Sdram21371::new(0x0400_0000..0x0440_0000);
+        assert!(ms1.write(0x043f_ffff, Width::W32, 7));
+        assert!(!ms1.write(0x0440_0000, Width::W32, 8));
+        assert_eq!(ms1.fetch(0x0400_0000, false), None);
+    }
 
     // TRLC-LINKS: REQ-SIM-018
     /// Data word A is units 2A (low) and 2A+1; a VISA fetch at S = 2A reads the high-order

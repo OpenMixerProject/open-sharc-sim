@@ -236,6 +236,14 @@ impl ICache {
     }
 }
 
+/// In-flight instructions surviving IDLE or a loop-end self-store.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub enum Prefetch {
+    Idle(u32, u64, bool),
+    LoopStore { end: u32, word: u64, last: u64 },
+}
+
 /// The SHARC core state.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -266,6 +274,15 @@ pub struct Core {
     /// ones; set by `Sharc::set_cpu`, not saved (the 2146x snapshot is unchanged).
     #[cfg_attr(feature = "snapshot", serde(skip))]
     pub plus_ivt: bool,
+    /// An ADSP-2137x core: the ADSP-2146x one with its vector table in internal RAM at 0x90000
+    /// (ADSP-2137x HWR 17-27); set by `Sharc::set_cpu`, not saved.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub sharc_2137x: bool,
+
+    /// ADSP-21489 identity; its 5-Mbit RAM and IVT match the 21469 (DS-2148x table 5).
+    /// Selected by `Sharc::set_cpu`, not by a snapshot.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub sharc_21489: bool,
 
     /// Address of the next instruction to execute.
     pub pc: u32,
@@ -283,9 +300,8 @@ pub struct Core {
     /// first allowed boundary (PGR table 4-10, loader manual 5-31).
     pub pending_irq: Option<u8>,
     pub idle: bool,
-    /// Instruction words already in the pipeline when IDLE suspended the sequencer (PGR table
-    /// 4-12): (address, word, visa). They execute from here unless the flow changes.
-    pub prefetch: Vec<(u32, u64, bool)>,
+    /// Already fetched instructions execute from here unless the flow changes.
+    pub prefetch: Vec<Prefetch>,
     /// Boot idle: the boot peripheral's interrupt is serviced regardless of masks (PGR 4-29).
     pub boot: bool,
     pub latent: Vec<Latent>,
@@ -326,6 +342,8 @@ impl Default for Core {
             brkctl: 0,
             iop_core: [0; 0xA0],
             plus_ivt: false,
+            sharc_2137x: false,
+            sharc_21489: false,
             pc: 0,
             pcstk: [0; PCSTK_DEPTH],
             pcstkp: 0,
@@ -713,10 +731,11 @@ impl Core {
 
     // TRLC-LINKS: REQ-SIM-002
     /// IVT base: internal RAM 0x8C000 when SYSCTL.IIVT, else ROM 0x80000 (PGR 7-27, DS table 3).
-    /// SHARC+: see `plus_ivt_base`.
+    /// ADSP-21371: internal RAM 0x90000 (HWR 17-27). SHARC+: see `plus_ivt_base`.
     pub fn ivt_base(&self) -> u32 {
         match (self.plus_ivt, self.sysctl & SC::IIVT != 0) {
             (true, iivt) => self.plus_ivt_base(iivt),
+            (false, true) if self.sharc_2137x => 0x9_0000,
             (false, true) => 0x8_C000,
             (false, false) => 0x8_0000,
         }
@@ -1186,9 +1205,12 @@ impl Core {
     // TRLC-LINKS: REQ-SIM-002
     /// Reset (PGR table A-18): registers to their reset values; memory is kept.
     pub fn reset(&mut self) {
-        let iop = self.iop_core;
+        let (iop, sharc_2137x) = (self.iop_core, self.sharc_2137x);
+        let sharc_21489 = self.sharc_21489;
         *self = Core::default();
         self.iop_core = iop;
+        self.sharc_2137x = sharc_2137x;
+        self.sharc_21489 = sharc_21489;
         self.update_stack_flags();
     }
 }

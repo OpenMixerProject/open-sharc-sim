@@ -12,7 +12,7 @@
 //! crate README for the list.
 
 use crate::alu::Mode;
-use crate::core::{Core, Delay, IsrFrame, LoopEntry, MemErr, RegW, Uv, Xfer};
+use crate::core::{Core, Delay, IsrFrame, LoopEntry, MemErr, Prefetch, RegW, Uv, Xfer};
 use crate::float::Rnd;
 use crate::mem::{self, CoreSide, MemWrite, SharcBus, Space, Width};
 use crate::pe::{self, PeWrites};
@@ -237,7 +237,7 @@ impl Clone for Sharc {
             dcache: vec![None; DCACHE],
             pcache: vec![Pre::EMPTY; PCACHE],
             blocks: vec![None; BCACHE],
-            slow_only: self.plus.is_some(),
+            slow_only: self.slow_only,
             plus: self.plus.clone(),
             jit: self.jit,
             stats_on_drop: false,
@@ -1033,8 +1033,13 @@ impl Sharc {
     }
     // TRLC-LINKS: REQ-SIM-020
     pub fn restore(&mut self, s: &Snapshot) {
+        let sharc_2137x = self.core.sharc_2137x;
+        let sharc_21489 = self.core.sharc_21489;
         self.core = s.core.clone();
+        self.core.sharc_2137x = sharc_2137x;
+        self.core.sharc_21489 = sharc_21489;
         self.side = s.side.clone();
+        self.side.mem.adsp2137x = sharc_2137x;
         // the SHARC+ switches are not saved: keep the target this core models
         let plus = self.plus.is_some();
         self.core.plus_ivt = plus;
@@ -2142,8 +2147,9 @@ impl Sharc {
                     f.region
                 ))
             }),
-            Space::Sw => self.fetch_visa(pc),
-            Space::Ext => self.fetch_ext(pc, bus),
+            Space::Sw if self.cpu().has_visa() => self.fetch_visa(pc),
+            // ADSP-21371 data sheet table 5: instruction fetch is confined to bank 0.
+            Space::Ext if !self.core.sharc_2137x || pc < 0x0400_0000 => self.fetch_ext(pc, bus),
             _ => Err(Stop::Halt(format!(
                 "instruction fetch from {pc:#x} (not instruction memory)"
             ))),
@@ -2170,7 +2176,7 @@ impl Sharc {
         if self.plus.is_some() {
             return self.plus_fetch_ext(pc);
         }
-        let visa = pc >= 0x60_0000;
+        let visa = self.ext_is_visa(pc);
         let m2 = self.core.eff_mode2();
         let cache = m2 & (M2::CADIS | M2::EXTCADIS) == 0;
         if cache {
@@ -2189,6 +2195,9 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// The external instruction word at `pc`, timed by the bus.
     fn ext_fetch_word(&mut self, pc: u32, visa: bool, bus: &mut dyn SharcBus) -> Option<u64> {
+        if !bus.ext_enabled(pc, false, &mut self.side) {
+            return None;
+        }
         let at = self.side.now() + self.side.ext_ps;
         let wt = if visa { Width::W16 } else { Width::W48 };
         self.side.ext_accesses += 1;
@@ -2227,16 +2236,19 @@ impl Sharc {
 
     // TRLC-LINKS: REQ-SIM-002
     fn decode_slow(&mut self, w: u64, visa: bool) -> Option<Insn> {
+        let cpu = self.cpu();
         *self.cache.entry((w, visa)).or_insert_with(|| {
-            sharc_isa::decode(
+            sharc_isa::target::decode(
                 w,
                 if visa {
                     sharc_isa::Space::Visa
                 } else {
                     sharc_isa::Space::Isa
                 },
+                cpu,
             )
             .ok()
+            .map(|t| t.insn)
         })
     }
 
@@ -2346,17 +2358,20 @@ impl Sharc {
     /// The instruction word at `pc`: from the prefetch queue (dropping what is before it) or
     /// fetched (the queue cleared).
     fn next_word(&mut self, pc: u32, bus: &mut dyn SharcBus) -> Result<(u64, bool), Stop> {
-        match self.core.prefetch.iter().position(|e| e.0 == pc) {
-            Some(k) => {
-                let (_, w, v) = self.core.prefetch[k];
-                self.core.prefetch.drain(..=k);
-                Ok((w, v))
-            }
-            None => {
+        if let Some(Prefetch::LoopStore { end, word, last }) = self.core.prefetch.first().copied() {
+            if self.core.insns > last || self.core.loop_top().is_none_or(|l| l.end() != end) {
                 self.core.prefetch.clear();
-                self.fetch(pc, bus)
+            } else if pc == end {
+                return Ok((word, false));
+            }
+        } else {
+            while let Some(Prefetch::Idle(addr, word, visa)) = self.core.prefetch.pop() {
+                if pc == addr {
+                    return Ok((word, visa));
+                }
             }
         }
+        self.fetch(pc, bus)
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2596,7 +2611,7 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-009
     /// Notes the words that access `a` reaches, for `judge_same_word`.
     fn note_same_word(&mut self, a: &MoveAccess) {
-        let plus = self.side.mem.plus_layout;
+        let mem = &self.side.mem;
         let Some(watch) = &mut self.same_word else {
             return;
         };
@@ -2606,7 +2621,7 @@ impl Sharc {
             a.second_load()
         };
         let words = [a.pm.ex.then_some(a.addr), second]
-            .map(|at| at.and_then(|at| Some((at, same_word::place(at, a.w, plus)?))));
+            .map(|at| at.and_then(|at| Some((at, same_word::place_in(at, a.w, mem)?))));
         watch.note(Access {
             pm: a.pm.mv.pm,
             write: a.pm.mv.write,
@@ -2938,9 +2953,10 @@ impl Sharc {
             } else {
                 1
             };
-            self.core.prefetch.push((a, w, v));
+            self.core.prefetch.push(Prefetch::Idle(a, w, v));
             a += n;
         }
+        self.core.prefetch.reverse();
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -3836,7 +3852,16 @@ impl Sharc {
             MoveReg::Reg(u) => Some(u),
             MoveReg::Imm(_) => None,
         };
-        let w = self.core.width_for(reg, addr, mv.lw);
+        // A repeated in-flight self-store retains its original instruction
+        // width even when a parallel transfer restored SYSCTL.IMDW.
+        let w = if mv.write
+            && addr == self.core.pc
+            && matches!(self.core.prefetch.first(), Some(Prefetch::LoopStore { end, .. }) if *end == addr)
+        {
+            Width::W48
+        } else {
+            self.core.width_for(reg, addr, mv.lw)
+        };
         let sp = mem::space(addr);
         self.check_unaligned_lw(mv, addr, sp);
         let implicit_ok = pm.simd && implicit_access(w, sp) && !self.plus_explicit_only(addr);
@@ -3871,6 +3896,26 @@ impl Sharc {
         let mv = a.pm.mv;
         if a.pm.ex {
             let v = self.store_value(mv.reg, a.w);
+            // Classic five-stage pipeline (PGR 4-58, EE-345 listing 7).
+            // A loop-end instruction rewriting itself cannot replace the three
+            // instructions already in flight. A two-word loop sees the new
+            // end on its second trip back; a one-word loop needs four trips.
+            if self.plus.is_none()
+                && a.w == Width::W48
+                && a.addr == self.core.pc
+                && self.core.prefetch.is_empty()
+                && self.core.loop_top().is_some_and(|l| l.end() == a.addr)
+            {
+                if let Ok(word) = self.side.mem.read48(a.addr) {
+                    if word != v {
+                        self.core.prefetch.push(Prefetch::LoopStore {
+                            end: a.addr,
+                            word,
+                            last: self.core.insns + 3,
+                        });
+                    }
+                }
+            }
             self.core.mem_write(
                 MemWrite {
                     addr: a.addr,
@@ -3886,6 +3931,9 @@ impl Sharc {
         }
         let src = match (a.comp, mv.reg) {
             (Some(cu), _) => MoveReg::Reg(cu),
+            // A DAG source is shared by the two PEs (PGR 2-13, 6-4).
+            // In SIMD the second store uses the same pre-modify value.
+            (None, MoveReg::Reg(u)) if u.is_dag() && self.plus.is_none() => mv.reg,
             (None, MoveReg::Imm(_)) => mv.reg,
             _ => return Ok(()),
         };

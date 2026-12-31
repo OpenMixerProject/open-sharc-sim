@@ -271,6 +271,18 @@ question, then the model's choice.
     - Application code that reads LSTAT in its link ISR and discards the value is not affected
       by the choice. UNVERIFIED on hardware.
 
+59. **ADSP-21489 SDRAM reset/idle status polarity** (HWR rev 1.1, A-37 table A-15,
+    4-158, appendix B). Table A-15 says SDRS=1 means a power-up sequence occurred,
+    but appendix B resets SDSTAT0 to 8 and 4-158 says SDRS=1 means initialization
+    has not been initiated. Model: the reset value and programming procedure;
+    SDRS clears at the dummy access that starts initialization. SDCI follows the
+    table's numeric descriptions (0=idle, 1=access), despite its "Idle" name;
+    it is asserted during initialization and cleared at completion. Ordinary
+    access/refresh SDCI timing and SDSTAT1 bank state are not implemented.
+    Initialization timing counts precharge, eight tRFC=tRAS+tRP refreshes and
+    two load-mode clocks (4-32..4-42, A-33); extra controller overhead is not
+    specified or calibrated. These choices are unverified on silicon.
+
 ## sharc
 
 PGR = SHARC Processor Programming Reference rev 2.4, HWR = ADSP-214xx Hardware Reference rev 1.1.
@@ -299,8 +311,10 @@ Each item: question, source, choice made.
     accurate", the index bits and the seed exponent only). Exact table unknown until the probe
     run on hardware. Model: RECIPS entry = 2/(a+b) over its input interval [a, b), to 23 fraction
     bits (|seed*x - 1| <= 1/257 < 2^-8 everywhere; a 7-bit-rounded table would miss 2^-8);
-    RSQRTS = 1/sqrt of the interval midpoint to 4 fraction bits (< 2^-4); exponents as documented
-    (-e-1, -floor(e/2)-1). Final results of the documented iterations agree to 1 LSB.
+    RSQRTS uses the lower endpoint of each interval, truncates the normalized reciprocal square
+    root to seven fraction bits and clamps it below 2. This matches CCES simulator checks on
+    ADSP-21371 and ADSP-21489. The manual specifies accuracy, not rounding; hardware has not
+    confirmed the model. Exponents are as documented (-e-1, -floor(e/2)-1).
 12. **#cond14** Condition code 14 is BM on ADSP-21368/2146x and SF on ADSP-214xx (PGR table 10-4
     footnote); the ADSP-21469 is both. Model: SF (bit FIFO).
 13. **#loop-early** Counter loops: hardware decrements CURLCNTR and pops the loop stack when the
@@ -347,6 +361,13 @@ Each item: question, source, choice made.
     fetch. Model: one cycle when the DM access's block equals the block of the fetch of n+2 (the
     sequential fetch, as for the PM-bus conflict of 4-80), internal code only, whatever the cache
     holds. HWR rev 1.1 states only the DMA case (3-43).
+28. **#dxe** [ADI EE-110](https://www.analog.com/media/en/technical-documentation/application-notes/EE-110.pdf)
+    p. 1 and the [CCES Linker and Utilities Manual](https://www.analog.com/media/en/dsp-documentation/software-manuals/cces-linkerutilities-manual.pdf)
+    rev 2.3 ch. 8 describe ELF executables and memory maps. Neither specifies the byte layout
+    of `AnonADI` or `segmentInfo`. Which versions share those tags and payload strides? The
+    importer accepts only the profile checked against our own ADSP-21371 CCES 2.12.1 builds
+    and their linker maps. It rejects ambiguous strides and requires the caller to classify
+    NOBITS sections because the records do not establish whether to clear them.
 
 
 ## sharc: SHARC+ core (ADSP-2156x, `plus` module)

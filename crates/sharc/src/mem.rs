@@ -117,6 +117,10 @@ pub struct InternalMem {
     /// The ADSP-2156x region map instead of the 21469 one (`Sharc::set_cpu`; not saved).
     #[cfg_attr(feature = "snapshot", serde(skip))]
     pub plus_layout: bool,
+    /// ADSP-21371 SRAM bounds, using classic coordinates (`plus_layout` must be false).
+    /// Device selection is not saved; `set_cpu` and restore must reapply it.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub adsp2137x: bool,
 }
 
 /// Shorts per code-tracking page.
@@ -138,6 +142,7 @@ impl Default for InternalMem {
             code: vec![0; PAGES / 64],
             gen: next_gen(),
             plus_layout: false,
+            adsp2137x: false,
         }
     }
 }
@@ -197,6 +202,22 @@ pub const fn ram_shorts(b: usize, plus: bool) -> (usize, usize) {
 }
 
 // TRLC-LINKS: REQ-SIM-002
+/// Inclusive physical SRAM bounds. ADSP-21371 data sheet table 3 gives four 256-Kbit
+/// banks; classic alias arithmetic places banks 0/1 at short 0x30000 and 2/3 at zero.
+#[inline]
+pub const fn ram_shorts_for(b: usize, plus: bool, adsp2137x: bool) -> (usize, usize) {
+    if adsp2137x {
+        if b < 2 {
+            (0x3_0000, 0x3_3FFF)
+        } else {
+            (0, 0x3FFF)
+        }
+    } else {
+        ram_shorts(b, plus)
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-002
 /// Resolve an internal address of the given width to (block, first short, number of shorts);
 /// `plus` selects the ADSP-2156x 48-bit view (`locate48`).
 pub fn locate(addr: u32, w: Width, plus: bool) -> Option<Loc> {
@@ -228,7 +249,16 @@ impl InternalMem {
     /// The region of a short location in this memory's layout.
     #[inline]
     fn region_at(&self, b: usize, s: usize) -> Region {
-        if self.plus_layout {
+        if self.adsp2137x {
+            let (lo, hi) = ram_shorts_for(b, false, true);
+            if b < 4 && (lo..=hi).contains(&s) {
+                Region::Ram
+            } else if b < 2 && s <= 0x1_FFFF {
+                Region::Rom
+            } else {
+                Region::Reserved
+            }
+        } else if self.plus_layout {
             region_plus(b, s)
         } else {
             region(b, s)
@@ -325,14 +355,34 @@ impl InternalMem {
     /// would accept).
     #[inline]
     pub fn nw32(addr: u32, plus: bool) -> Option<(usize, usize)> {
+        Self::nw32_for(addr, plus, false)
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Normal-word fast path with device-specific SRAM bounds.
+    #[inline]
+    pub fn nw32_for(addr: u32, plus: bool, adsp2137x: bool) -> Option<(usize, usize)> {
         let o = addr.wrapping_sub(0x8_0000);
         if o >= 0x8_0000 {
             return None;
         }
         let b = (o >> 17) as usize;
         let s = 2 * (o & 0x1_FFFF) as usize;
-        let (lo, hi) = ram_shorts(b, plus);
-        (lo..=hi).contains(&s).then_some((b, s))
+        let (lo, hi) = ram_shorts_for(b, plus, adsp2137x);
+        (s >= lo && s < hi).then_some((b, s))
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Normal-word fast path in this memory's device map.
+    #[inline]
+    pub fn nw32_ram(&self, addr: u32) -> Option<(usize, usize)> {
+        Self::nw32_for(addr, self.plus_layout, self.adsp2137x)
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Resolve only complete SRAM accesses, for code tracking and alias diagnostics.
+    #[inline]
+    pub fn locate_ram(&self, addr: u32, w: Width) -> Option<Loc> {
+        let (b, s, n) = locate(addr, w, self.plus_layout)?;
+        (self.region_at(b, s) == Region::Ram && self.region_at(b, s + n - 1) == Region::Ram)
+            .then_some((b, s, n))
     }
     // TRLC-LINKS: REQ-SIM-002
     #[inline]
@@ -433,34 +483,44 @@ pub trait ExtMem: Send {
     fn mark_code(&mut self, _addr: u32, _visa: bool, _size: u32) {}
     // TRLC-LINKS: REQ-SIM-020
     /// The device as `Any`, so a snapshot (feature `snapshot`) can save the devices it knows
-    /// (`ddr2::Ddr2X16`); others are not saved.
+    /// (DDR2 or SDRAM); others are not saved.
     #[cfg(feature = "snapshot")]
     fn snapshot_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
 }
 
-/// serde for the installed external memory (feature `snapshot`): a `ddr2::Ddr2X16` is saved
-/// with its contents; any other device is saved as absent.
+/// Save the installed memory type and its contents; unknown devices are absent.
 #[cfg(feature = "snapshot")]
 pub(crate) mod ext_ser {
     use super::ExtMem;
-    use crate::ddr2::Ddr2X16;
+    use crate::ddr2::{Ddr2X16, Sdram21371};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    enum Device<D, S> {
+        Ddr2(D),
+        Sdram(S),
+    }
     // TRLC-LINKS: REQ-SIM-002
     pub fn serialize<S: Serializer>(e: &Option<Box<dyn ExtMem>>, s: S) -> Result<S::Ok, S::Error> {
-        let d = e
-            .as_ref()
-            .and_then(|e| e.snapshot_any())
-            .and_then(|a| a.downcast_ref::<Ddr2X16>());
+        let d = e.as_ref().and_then(|e| e.snapshot_any()).and_then(|a| {
+            a.downcast_ref::<Ddr2X16>()
+                .map(Device::Ddr2)
+                .or_else(|| a.downcast_ref::<Sdram21371>().map(Device::Sdram))
+        });
         d.serialize(s)
     }
     // TRLC-LINKS: REQ-SIM-002
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Option<Box<dyn ExtMem>>, D::Error> {
-        let v: Option<Ddr2X16> = Option::deserialize(d)?;
-        Ok(v.map(|x| Box::new(x) as Box<dyn ExtMem>))
+        let v: Option<Device<Ddr2X16, Sdram21371>> = Option::deserialize(d)?;
+        Ok(v.map(|x| -> Box<dyn ExtMem> {
+            match x {
+                Device::Ddr2(m) => Box::new(m),
+                Device::Sdram(m) => Box::new(m),
+            }
+        }))
     }
 }
 
@@ -716,6 +776,9 @@ impl CoreSide {
     /// `ext_ps`, and the value comes from the installed external memory or else the bus (0,
     /// reported, when neither serves it).
     pub(crate) fn ext_load(&mut self, acc: ExtTiming, bus: &mut dyn SharcBus) -> u64 {
+        if !bus.ext_enabled(acc.addr, false, self) {
+            return 0;
+        }
         self.ext_ps += bus.ext_wait(acc, self);
         let v = match self.ext.as_mut() {
             Some(e) => e.read(acc.addr, acc.w),
@@ -730,6 +793,9 @@ impl CoreSide {
     // TRLC-LINKS: REQ-SIM-002
     /// An external data write of `v` by the core timed at `acc.at`, as `ext_load`.
     pub(crate) fn ext_store(&mut self, acc: ExtTiming, v: u64, bus: &mut dyn SharcBus) {
+        if !bus.ext_enabled(acc.addr, true, self) {
+            return;
+        }
         self.ext_ps += bus.ext_wait(acc, self);
         let (addr, w) = (acc.addr, acc.w);
         let ok = match self.ext.as_mut() {
@@ -786,6 +852,10 @@ pub trait SharcBus {
     // TRLC-LINKS: REQ-SIM-002
     fn ext_write(&mut self, _wr: MemWrite, _side: &mut CoreSide) -> bool {
         false
+    }
+    /// Controller gate for CPU accesses. Debugger reads bypass the controller.
+    fn ext_enabled(&mut self, _addr: u32, _write: bool, _side: &mut CoreSide) -> bool {
+        true
     }
     // TRLC-LINKS: REQ-SIM-002, REQ-SIM-010
     /// External instruction fetch: 48-bit word for ISA (`visa` false) or the three parcels at

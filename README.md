@@ -4,11 +4,13 @@ A simulator of the **Analog Devices SHARC** family of digital signal processors 
 in Rust from the public manuals. It runs SHARC programs on an ordinary PC, instruction for
 instruction, and tells you what they computed and how many cycles they took.
 
-Two chips are simulated:
+Four chips are simulated:
 
 | chip | what is simulated |
 |---|---|
 | ADSP-2146x (e.g. ADSP-21469) | the SHARC core and its on-chip peripherals: DMA, SPI, serial ports, the signal routing unit, timers, the external memory port, the FIR/IIR accelerators and more |
+| ADSP-2137x (ADSP-21371 profile) | classic ISA, four SRAM banks, IVT at 0x90000, clocks, interrupts, SDRAM, SPI boot and SPORT DMA with SRU routing |
+| ADSP-21489 | the SHARC core with its own identity and the same 5-Mbit internal RAM/IVT map as the ADSP-21469; shared peripherals plus access-triggered SDR SDRAM initialization instead of DDR2 ([integration and limitations](docs/adsp21489.md)) |
 | ADSP-2156x (e.g. ADSP-21569) | the SHARC+ core |
 
 ## Why this exists
@@ -89,8 +91,8 @@ functions (cycles, instructions, stalls):
 ### Which chip
 
 The ELF file says which processor it was linked for, and `sharc-dbg` runs it on that one, in every
-mode (command line, `--profile`, `--dap-stdio`, `--dap-port`). `-mcpu=adsp-2146x` or
-`-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
+mode (command line, `--profile`, `--dap-stdio`, `--dap-port`). `-mcpu=adsp-2146x`,
+`-mcpu=adsp-2137x`, `-mcpu=adsp-21489` or `-mcpu=adsp-2156x`, the toolchain's option, overrides it. `sharc-dis` reads raw code, so it needs
 the option for SHARC+ code (the default is the ADSP-2146x).
 
 | | ADSP-2146x | ADSP-2156x |
@@ -102,6 +104,57 @@ the option for SHARC+ code (the default is the ADSP-2146x).
 | native 40-bit data (`-fdouble=40`, `<sharc40.h>`) | yes | yes |
 | peripherals | none: `sharc-dbg` runs the core alone | none |
 | speed | fast path and JIT | reference interpreter only, so slower |
+
+### ADSP-21371
+
+`sharc-dbg` attaches a peripheral bus for this target. Direct loads start at 266 MHz
+unless `--cclk` overrides it. SPI boot starts at 96 MHz. Both use a 16 MHz CLKIN for
+subsequent PMCTL writes. The ISA has no VISA mode. SRAM aliases and holes follow
+[data sheet table 3](https://www.analog.com/media/en/technical-documentation/data-sheets/adsp-21371_21375.pdf).
+
+```sh
+sharc-dbg --exact app.elf
+sharc-dbg --exact --entry 0x90004 --cclk 96000000 app.dxe
+sharc-dbg --exact --spi-boot app.ldr --spi-hz 20000000
+```
+
+The CCES reader accepts linked ADSP-21371 ELF32 DXEs with unambiguous PM/DM
+storage and internal loads. It imports symbols, not CCES DWARF. Omit `--entry` to
+use a nonzero ELF entry. For each ambiguous NOBITS section, use `--no-init INDEX`
+to preserve a reservation or `--zero-fill INDEX` to clear SRAM. Check the linker
+map before choosing. Initialized external DXE sections are unsupported.
+
+SPI boot clocks the binary stream continuously, LSB first, at 20 MHz by default.
+Use the updated `adsp-2137x` toolchain kernel: it splits zero runs into blocks of at most
+128 words and starts the self-modifying final loop one NOP before the reset vector.
+The debugger reports receive overruns instead of pausing the host. For older streams
+try `--spi-hz 2000000`. After the last transfer, `c` runs the remaining loader code.
+
+Use `io status` and `io log` to inspect clocks and diagnostics. `io clock 1 2 48000 256`
+declares a 48 kHz frame clock on DAI1 with 256 bit clocks on DAI2. Drive the first
+falling edge separately with `io dai 1 1` then `io dai 1 0`. `io ds 0`, `io spi 0x12345678`
+and `io ds 1` exchange one 32-bit word. For sample data, connect an `AudioPeer` to
+`sharc_tools::adsp21371::Board`.
+
+Compare cycle counts on the same simulator with the same memory placement and
+clock setup. On direct load, `--cclk` sets the core clock but does not program
+the board PLL. With a 16 MHz input the external port starts at 48 MHz. Run the
+board's PMCTL setup before timing SDRAM or external instruction fetches.
+
+The SDRAM model initializes on first access and charges CL + tRCD + 2 external
+clocks per word for both reads and writes. At 264/132 MHz with CL3 and tRCD3,
+1,264 accesses add 20,224 core cycles. This estimate ignores sequential reads,
+row state and refresh (2137x HWR 3-41 to 3-44). A CCES simulator test of 64
+word transfers showed no extra cycles over SRAM. Neither result establishes a
+hardware deadline. `--exact` checks execution rules, not cycle accuracy or
+bit-identical [reciprocal square root seeds](docs/open-questions.md).
+
+Shared 2146x peripherals outside the tested
+21371 subset may still expose other-device registers. No internal ROM image is
+included. Recreate saved states when changing simulator versions.
+The ADSP-21489 uses the ADSP-2146x core pipeline and memory layout at 450 MHz by default.
+Like the 2146x, the debugger alone has no external memory or peripherals; an embedded board
+model selects the 21489 peripherals separately.
 
 `sharc-dbg` has no external DDR2 for the ADSP-2146x: a program with data or code there does not
 load. The 64-bit floating-point values of the ADSP-2156x are shown as their two 32-bit registers
